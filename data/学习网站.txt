@@ -1,0 +1,12 @@
+UCB:
+cs61bl: https://cs61bl.github.io/su25/         (信息来源:知乎:MiaoYu)
+cs61c: https://www.learncs.site/docs/curriculum-resource/cs61c/syllabus
+
+黑马:
+网盘: https://pan.baidu.com/s/1LxIxcHDO7SYB96SE-GZfuQ  提取:dor4
+
+日语:
+guidetojapanese.org
+
+vcb-studio:
+https://guides.vcb-s.com/

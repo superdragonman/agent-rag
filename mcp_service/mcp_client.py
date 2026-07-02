@@ -29,12 +29,14 @@ class McpClientManager:
     _instance: "McpClientManager | None" = None
 
     def __new__(cls) -> "McpClientManager":
+        # __new__ 负责控制对象创建；如果实例已经存在，后续调用直接复用同一个对象。
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._instance._initialized = False
         return cls._instance
 
     def __init__(self):
+        # 单例对象会多次触发 __init__，用 _initialized 防止重复初始化连接和缓存。
         if self._initialized:
             return
         self._client: MultiServerMCPClient | None = None
@@ -44,8 +46,9 @@ class McpClientManager:
     # ==================== 连接管理 ====================
 
     async def _get_client(self) -> MultiServerMCPClient:
-        """懒加载 MCP 客户端"""
+        """懒加载 MCP 客户端。第一次真正需要工具时才创建连接。"""
         if self._client is None:
+            # MultiServerMCPClient 可以同时管理多个 MCP Server，这里只配置高德地图服务。
             self._client = MultiServerMCPClient({
                 "amap-server": {
                     "transport": CONFIG.mcp_transport,
@@ -60,7 +63,7 @@ class McpClientManager:
     # ==================== 工具获取 ====================
 
     async def get_all_tools(self) -> list[BaseTool]:
-        """获取 MCP 服务器暴露的全部工具"""
+        """获取 MCP 服务器暴露的全部工具，并缓存结果。"""
         if "all" not in self._tools_cache:
             client = await self._get_client()
             self._tools_cache["all"] = await client.get_tools()
@@ -69,9 +72,10 @@ class McpClientManager:
         return self._tools_cache["all"]
 
     async def get_tools_for(self, domain: str) -> list[BaseTool]:
-        """按领域获取工具子集"""
+        """按领域获取工具子集，例如 location 只返回 IP 定位工具。"""
         all_tools = await self.get_all_tools()
-        target_names = set(CONFIG.tool_domains.get(domain, []))  # 根据领域名获取工具名列表，如果领域名不存在，返回空列表
+        # 根据领域名获取工具名列表；领域不存在时返回空列表，调用方可以优雅降级。
+        target_names = set(CONFIG.tool_domains.get(domain, []))
         return [t for t in all_tools if t.name in target_names]
 
     # ==================== 生命周期 ====================

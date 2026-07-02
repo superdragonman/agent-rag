@@ -11,9 +11,14 @@ load_dotenv()
 
 @dataclass
 class Config:
-    """全局配置，单例语义 —— 模块级 CONFIG 实例"""
+    """
+    全局配置，单例语义 —— 模块级 CONFIG 实例。
 
-    # API 密钥
+    这个文件主要服务于 agent_test.py 和 mcp_service/mcp_client.py。
+    完整 RAG 应用更多使用 rag/config.py 里的 RAGConfig。
+    """
+
+    # API 密钥：从 .env 或系统环境变量读取，不建议硬编码在代码里。
     api_key: str = field(
         default_factory=lambda: os.getenv("DASHSCOPE_API_KEY", "")
     )
@@ -22,11 +27,11 @@ class Config:
     model_name: str = "qwen3-max"
     temperature: float = 0.7
 
-    # MCP 连接（阿里百炼高德地图）
+    # MCP 连接（阿里百炼高德地图）：McpClientManager 会读取这里的地址和鉴权头。
     mcp_transport: str = "http"
     mcp_url: str = "https://dashscope.aliyuncs.com/api/v1/mcps/amap-maps/mcp"
 
-    # 工具领域映射
+    # 工具领域映射：用“业务领域名”映射到 MCP Server 暴露的真实工具名。
     tool_domains: dict = field(default_factory=lambda: {
         "poi":     ["maps_text_search", "maps_search_detail"],
         "weather": ["maps_weather"],
@@ -50,6 +55,7 @@ class Config:
         async with httpx.AsyncClient(timeout=5) as client:
             for url, mode in services:
                 try:
+                    # 各 IP 服务返回内容不同，统一用正则提取 IPv4，失败就尝试下一个服务。
                     resp = await client.get(url)
                     resp.raise_for_status()
                     text = resp.text.strip()
@@ -72,6 +78,7 @@ class Config:
 
     # 创建模型实例对象
     def create_llm(self) -> ChatTongyi:
+        """创建通义千问聊天模型实例，供独立 MCP 测试脚本使用。"""
         return ChatTongyi(
             model=self.model_name,
             api_key=self.api_key,

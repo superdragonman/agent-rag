@@ -29,6 +29,7 @@ st.set_page_config(
 # CSS 样式
 # ============================================================
 def inject_css():
+    """注入页面样式；只影响展示，不参与 RAG / Agent 逻辑。"""
     st.markdown("""
     <style>
     .main-header {
@@ -77,11 +78,18 @@ def inject_css():
 # 异步 → 同步 桥接
 # ============================================================
 def run_async(coro):
-    """在同步上下文中安全执行异步协程，每次调用新建事件循环"""
+    """
+    在 Streamlit 的同步代码里执行异步协程。
+
+    LangChain Agent 和 MCP 工具都是 async，但 Streamlit 的按钮/输入回调通常是同步执行。
+    这里做一层桥接，避免页面代码到处写事件循环处理逻辑。
+    """
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
+        # 当前线程没有事件循环时，直接用 asyncio.run 最简单。
         return asyncio.run(coro)
+    # 如果已经存在事件循环，就新建一个临时 loop 执行本次协程。
     new_loop = asyncio.new_event_loop()
     try:
         return new_loop.run_until_complete(coro)
@@ -94,6 +102,7 @@ def run_async(coro):
 # ============================================================
 @st.cache_resource
 def get_config():
+    """缓存配置对象；避免每次页面刷新都重新构造。"""
     return RAGConfig()
 
 
@@ -108,6 +117,7 @@ def get_mcp_tools():
     try:
         return run_async(_fetch())
     except Exception:
+        # MCP 不可用时，系统仍可退化成纯 RAG 客服，避免整个页面不可用。
         return []
 
 
@@ -115,6 +125,11 @@ def get_mcp_tools():
 # 会话状态初始化
 # ============================================================
 def init_session_state():
+    """
+    初始化 Streamlit 会话状态。
+
+    Streamlit 每次交互都会重新执行脚本，所以跨点击保存的变量必须放在 st.session_state。
+    """
     defaults = {
         "session_id": str(uuid.uuid4()),
         "messages": [],            # [{role, content, timestamp, question?}]
@@ -129,9 +144,10 @@ def init_session_state():
 
 
 def get_or_create_agent():
-    """按用户 IP 创建/获取智能体实例，缓存在当前会话中"""
+    """按用户 IP 创建/获取智能体实例，缓存在当前会话中。"""
     config = get_config()
     user_ip = st.session_state.get("user_ip", "")
+    # IP 不同意味着 system prompt 中的定位提示不同，因此按 IP 区分 Agent 缓存。
     cache_key = f"_agent_{user_ip}"
     if cache_key not in st.session_state:
         mcp_tools = get_mcp_tools()
@@ -156,6 +172,7 @@ async def detect_location(config: RAGConfig):
     st.session_state.user_ip = ip or ""
 
     if not ip:
+        # 没有 IP 时不阻塞用户继续使用知识库问答，只是天气/定位能力不可用。
         st.session_state.user_location = "未知地区"
         st.session_state.location_ready = True
         return
@@ -167,6 +184,7 @@ async def detect_location(config: RAGConfig):
             manager.get_tools_for("location"), timeout=10
         )
         if location_tools:
+            # MCP 工具统一通过 ainvoke 调用；这里传入 IP，让高德服务返回地理位置。
             result = await asyncio.wait_for(
                 location_tools[0].ainvoke({"ip": ip}), timeout=8
             )
@@ -195,8 +213,7 @@ def _parse_location(raw) -> str:
     else:
         text = str(raw)
 
-    # 2. 尝试 JSON 解析（MCP 高德地图返回 JSON 格式）
-    #    先提取 JSON 对象
+    # 2. 优先尝试 JSON 解析（MCP 高德地图通常返回包含 province/city 的 JSON 文本）
     json_match = re.search(r'\{[^{}]*"province"[^{}]*\}', text)
     if json_match:
         try:
@@ -211,7 +228,7 @@ def _parse_location(raw) -> str:
         except json.JSONDecodeError:
             pass
 
-    # 3. 正则匹配中文地址模式
+    # 3. 如果不是 JSON，就用正则尽量匹配中文地址模式。
     m = re.search(r"([一-龥]{2,4}(?:省|自治区))([一-龥]{2,6}市)", text)
     if m:
         return m.group(0)
@@ -228,7 +245,7 @@ def _parse_location(raw) -> str:
 # Markdown 导出
 # ============================================================
 def generate_chat_markdown(messages: list) -> str:
-    """将对话历史导出为 Markdown 文件"""
+    """将整个对话历史导出为 Markdown 文件。"""
     lines = [
         "# 智净灵境 · 对话记录",
         "",
@@ -240,6 +257,7 @@ def generate_chat_markdown(messages: list) -> str:
         "",
     ]
     for msg in messages:
+        # messages 是页面层维护的简化消息格式，不是 LangChain 的 BaseMessage。
         role_icon = "🧑" if msg["role"] == "user" else "🤖"
         role_name = "用户" if msg["role"] == "user" else "智净灵境 · 智能客服"
         ts = msg.get("timestamp", "")
@@ -259,7 +277,7 @@ def generate_chat_markdown(messages: list) -> str:
 
 
 def generate_answer_markdown(question: str, answer: str, ts: str) -> str:
-    """单条问答导出为 Markdown"""
+    """把单条问答导出为 Markdown，供每个助手回答旁边的下载按钮使用。"""
     return "\n".join([
         "# 智净灵境 · 问答记录",
         "",
@@ -286,6 +304,7 @@ def generate_answer_markdown(question: str, answer: str, ts: str) -> str:
 # 页面一：智能客服（用户端）
 # ============================================================
 def page_customer_service():
+    """用户端页面：展示聊天窗口，接收问题，并调用 RagAgent 返回答案。"""
     # ---- 标题 ----
     st.markdown("""
     <div class="main-header">
@@ -319,6 +338,7 @@ def page_customer_service():
         c1, c2 = st.columns(2)
         with c1:
             if st.button("🗑️ 清空对话", use_container_width=True):
+                # 同时清空页面消息和 Agent 侧持久化历史，否则刷新后上下文仍在。
                 st.session_state.messages = []
                 agent = get_or_create_agent()
                 agent.clear_history(st.session_state.session_id)
@@ -347,6 +367,7 @@ def page_customer_service():
         ]
         for q in quick_questions:
             if st.button(q, use_container_width=True, key=f"qq_{q[:12]}"):
+                # Streamlit 按钮点击后会触发 rerun，因此先把问题暂存到 pending_question。
                 st.session_state.pending_question = q
                 st.rerun()
 
@@ -372,10 +393,12 @@ def page_customer_service():
 
     # 快捷问题触发
     if not question and st.session_state.get("pending_question"):
+        # 把快捷问题转成和用户手动输入一样的 question，复用下面统一的问答逻辑。
         question = st.session_state.pending_question
         st.session_state.pending_question = ""
 
     if question:
+        # 页面层先记录用户消息，用于立即展示和导出。
         ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         st.session_state.messages.append({
             "role": "user",
@@ -395,6 +418,7 @@ def page_customer_service():
                     )
                     st.markdown(answer)
 
+                    # Agent 返回后，把助手回答也写入页面消息列表。
                     ans_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                     st.session_state.messages.append({
                         "role": "assistant",
@@ -423,6 +447,7 @@ def page_customer_service():
 # 页面二：知识库管理（商家端）
 # ============================================================
 def page_knowledge_management():
+    """商家端页面：上传文档、入库、查看知识库状态。"""
     config = get_config()
 
     st.markdown("""
@@ -441,6 +466,7 @@ def page_knowledge_management():
         st.markdown("## 📊 知识库状态")
         try:
             kb = KnowledgeBaseBuilder(config)
+            # 直接读取 Chroma collection 的数量，用于展示当前向量片段总量。
             count = kb.vector_store._collection.count()
             st.metric("向量片段总数", count)
         except Exception as e:
@@ -451,6 +477,7 @@ def page_knowledge_management():
         st.markdown("## 🔄 重建知识库")
         if st.button("从 data 目录全量重建", use_container_width=True):
             with st.spinner("重建中，请稍候…"):
+                # build_from_directory 会扫描 config.data_dir 下所有支持的文件并入库。
                 kb2 = KnowledgeBaseBuilder(config)
                 count = kb2.build_from_directory()
             st.success(f"重建完成！共入库 {count} 个文档片段")
@@ -477,6 +504,7 @@ def page_knowledge_management():
                 for idx, file in enumerate(uploaded_files):
                     status_text.text(f"处理中 ({idx + 1}/{len(uploaded_files)}): {file.name}")
 
+                    # 先把上传文件落到 data/，这样后续重建知识库时仍能扫到它。
                     temp_path = os.path.join(config.data_dir, file.name)
                     os.makedirs(config.data_dir, exist_ok=True)
                     with open(temp_path, "wb") as f:
@@ -485,6 +513,7 @@ def page_knowledge_management():
                     try:
                         docs = DocumentLoader.load(temp_path)
                         for doc in docs:
+                            # add_text 内部会做去重、切分、向量化和写入 ChromaDB。
                             result = kb.add_text(doc.page_content, source=file.name)
                             if "[成功]" in result:
                                 total_chunks += 1
@@ -507,6 +536,7 @@ def page_knowledge_management():
         data_dir = config.data_dir
         if os.path.isdir(data_dir):
             files = sorted(
+                # 只展示当前知识库支持的文档类型，并按修改时间倒序排列。
                 [f for f in os.listdir(data_dir) if f.endswith((".pdf", ".txt", ".text"))],
                 key=lambda x: os.path.getmtime(os.path.join(data_dir, x)),
                 reverse=True,
@@ -530,6 +560,7 @@ def page_knowledge_management():
 # 主入口
 # ============================================================
 def main():
+    """Streamlit 应用入口。脚本每次交互都会从这里重新执行。"""
     inject_css()
     init_session_state()
     config = get_config()
@@ -537,6 +568,7 @@ def main():
     # 首次加载时检测 IP 与位置
     if not st.session_state.location_ready:
         with st.spinner("🌐 正在获取您的位置信息…"):
+            # 首次进入页面时解析位置，后续通过 session_state.location_ready 避免重复调用。
             run_async(detect_location(config))
         st.rerun()
 

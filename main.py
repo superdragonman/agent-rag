@@ -17,11 +17,21 @@ from rag import RAGConfig, KnowledgeBaseBuilder, RagAgent
 
 
 def build_knowledge_base(config: RAGConfig):
+    """命令行构建知识库入口：扫描 data/ 并写入 ChromaDB。"""
     kb = KnowledgeBaseBuilder(config)
     kb.build_from_directory()
 
 
 async def interactive_qa(config: RAGConfig):
+    """
+    命令行交互式问答。
+
+    执行顺序：
+    1. 获取公网 IP；
+    2. 从 MCP Server 加载定位/天气工具；
+    3. 创建 RagAgent；
+    4. 循环读取用户输入并调用 agent.query。
+    """
     # 1. 获取用户 IP
     ip = config.ip or await config.get_public_ip()
     if not ip:
@@ -79,6 +89,7 @@ async def main_async():
     args = parser.parse_args()
 
     if not args.build and not args.ask:
+        # 不传参数时默认“先构建知识库，再进入问答”，方便首次运行。
         args.build = True
         args.ask = True
 
@@ -92,6 +103,7 @@ async def main_async():
 
 
 def main():
+    # main_async 里需要 await MCP/Agent 调用，因此最外层用 asyncio.run 启动事件循环。
     asyncio.run(main_async())
 
 
